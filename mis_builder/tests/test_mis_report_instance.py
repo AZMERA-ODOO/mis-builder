@@ -2,6 +2,7 @@
 # License AGPL-3.0 or later (https://www.gnu.org/licenses/agpl.html).
 
 import odoo.tests.common as common
+from odoo import Command
 from odoo.tests.common import tagged
 from odoo.tools import test_reports
 
@@ -32,28 +33,101 @@ class TestMisReportInstance(MisReportInstanceCase):
                 # k7 references k3 via subkpi names
                 self.assertEqual(vals, [AccountingNone, AccountingNone, 1.0])
 
-    def test_multi_company_compute(self):
-        self.report_instance.write(
+    def _create_report_ledger(self, name):
+        company = self.env["res.company"].create(
             {
-                "multi_company": True,
-                "company_ids": [(6, 0, self.report_instance.company_id.ids)],
+                "name": name,
+                "currency_id": self.env.company.currency_id.id,
             }
         )
+        scoped = self.env(
+            context=dict(self.env.context, allowed_company_ids=company.ids)
+        )
+        accounts = scoped["account.account"].create(
+            [
+                {
+                    "name": "MIS fixture balance",
+                    "code": "200MIS",
+                    "account_type": "liability_current",
+                    "company_ids": [Command.set(company.ids)],
+                },
+                {
+                    "name": "MIS fixture counterpart",
+                    "code": "999MIS",
+                    "account_type": "equity",
+                    "company_ids": [Command.set(company.ids)],
+                },
+            ]
+        )
+        journal = scoped["account.journal"].create(
+            {
+                "name": "MIS fixture",
+                "code": "MISQA",
+                "type": "general",
+                "company_id": company.id,
+            }
+        )
+        move = scoped["account.move"].create(
+            {
+                "company_id": company.id,
+                "journal_id": journal.id,
+                "date": "2014-06-15",
+                "line_ids": [
+                    Command.create(
+                        {"name": name, "account_id": accounts[0].id, "debit": 100}
+                    ),
+                    Command.create(
+                        {"name": name, "account_id": accounts[1].id, "credit": 100}
+                    ),
+                ],
+            }
+        )
+        move.action_post()
+        return company, accounts[0]
+
+    def test_multi_company_compute(self):
+        company1, account1 = self._create_report_ledger("MIS label company one")
+        company2, account2 = self._create_report_ledger("MIS label company two")
+        companies = company1 | company2
+        self.report_instance = self.report_instance.with_context(
+            allowed_company_ids=companies.ids,
+        )
+        self.report_instance.write(
+            {
+                "company_id": company1.id,
+                "multi_company": True,
+                "company_ids": [Command.set(companies.ids)],
+            }
+        )
+        self.assertEqual(self.report_instance.query_company_ids, companies)
+        self.assertEqual(account1.company_ids, company1)
+        self.assertEqual(account2.company_ids, company2)
         self.report_instance.report_id.kpi_ids.write({"auto_expand_accounts": True})
         matrix = self.report_instance._compute_matrix()
-        for row in matrix.iter_rows():
-            if row.account_id:
-                account = self.env["account.account"].browse(row.account_id)
-                self.assertEqual(
-                    row.label,
-                    f"{account.code} {account.name} [{account.company_id.name}]",
-                )
-        self.report_instance.write({"multi_company": False})
-        matrix = self.report_instance._compute_matrix()
-        for row in matrix.iter_rows():
-            if row.account_id:
-                account = self.env["account.account"].browse(row.account_id)
-                self.assertEqual(row.label, f"{account.code} {account.name}")
+        details = [row for row in matrix.iter_rows() if row.account_id]
+        self.assertEqual(
+            {row.account_id for row in details}, {account1.id, account2.id}
+        )
+        expected = {
+            account1.id: f"200MIS MIS fixture balance [{company1.name}]",
+            account2.id: f"200MIS MIS fixture balance [{company2.name}]",
+        }
+        for row in details:
+            self.assertEqual(row.label, expected[row.account_id])
+        # One selected company has no suffix, even when the toggle stays enabled.
+        for multi_company in (True, False):
+            self.report_instance.write(
+                {
+                    "multi_company": multi_company,
+                    "company_ids": [Command.set(company1.ids)],
+                }
+            )
+            self.assertEqual(self.report_instance.query_company_ids, company1)
+            matrix = self.report_instance._compute_matrix()
+            details = [row for row in matrix.iter_rows() if row.account_id]
+            self.assertEqual({row.account_id for row in details}, {account1.id})
+            for row in details:
+                self.assertEqual(row.label, "200MIS MIS fixture balance")
 
     def test_evaluate(self):
         company = self.env.ref("base.main_company")
@@ -283,9 +357,24 @@ class TestMisReportInstance(MisReportInstanceCase):
         self.assertFalse(self.report_instance.company_ids)
 
     def test_mis_report_analytic_filters(self):
-        # Check that matrix has no values when using a filter with a non existing value
+        company, _account = self._create_report_ledger("MIS analytic filter company")
+        self.report_instance = self.report_instance.with_context(
+            allowed_company_ids=company.ids,
+        )
+        self.report_instance.company_id = company
+        unfiltered = self.report_instance._compute_matrix()
+        values = [
+            cell.val
+            for row in unfiltered.iter_rows()
+            if row.kpi.name == "k1"
+            for cell in row.iter_cells()
+        ]
+        self.assertTrue(
+            any(isinstance(value, (int, float)) and value for value in values)
+        )
+        # The supported widget context must exclude actual accounting entries.
         matrix = self.report_instance.with_context(
-            analytic_domain=[("partner_id", "=", -1)]
+            mis_analytic_domain=[("partner_id", "=", -1)]
         )._compute_matrix()
         for row in matrix.iter_rows():
             vals = [c.val for c in row.iter_cells()]
