@@ -3,8 +3,9 @@
 
 {
     "name": "MIS Builder Budget",
+    'icon': '/mis_builder_budget/static/description/icon.png',
     "summary": "Create budgets for MIS reports",
-    "version": "19.0.2.1.4",
+    "version": '19.0.2.1.5',
     "license": "AGPL-3",
     "author": "ACSONE SA/NV, Odoo Community Association (OCA)",
     "website": "https://github.com/OCA/mis-builder",
