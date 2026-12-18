@@ -6,7 +6,7 @@
 import sys
 
 from odoo import api, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import UserError, ValidationError
 from odoo.tools import float_round
 
 from .accounting_none import AccountingNone
@@ -217,6 +217,22 @@ class MisReportKpiStyle(models.Model):
             return self.render_str(lang, value)
 
     @api.model
+    def _negative_numbers_in_parentheses(self):
+        # Internal report users cannot read system parameters directly. Read only
+        # this nonsecret presentation option; financial data keeps native access.
+        value = self.env["ir.config_parameter"].sudo().get_param(
+            "mis_builder.negative_number_format", "minus"
+        )
+        if value not in ("minus", "parentheses"):
+            raise UserError(
+                self.env._(
+                    "Invalid mis_builder.negative_number_format setting. "
+                    "Use 'minus' or 'parentheses'."
+                )
+            )
+        return value == "parentheses"
+
+    @api.model
     def render_num(
         self, lang, value, divider=1.0, dp=0, prefix=None, suffix=None, sign="-"
     ):
@@ -224,12 +240,19 @@ class MisReportKpiStyle(models.Model):
         if value is None or value is AccountingNone:
             return ""
         value = float_round(value / float(divider or 1), dp or 0) or 0
-        r = lang.format("%%%s.%df" % (sign, dp or 0), value, grouping=True)
+        parentheses = value < 0 and self._negative_numbers_in_parentheses()
+        display_value = abs(value) if parentheses else value
+        display_sign = "-" if parentheses else sign
+        r = lang.format(
+            "%%%s.%df" % (display_sign, dp or 0), display_value, grouping=True
+        )
         r = r.replace("-", "\N{NON-BREAKING HYPHEN}")
         if prefix:
             r = prefix + "\N{NO-BREAK SPACE}" + r
         if suffix:
             r = r + "\N{NO-BREAK SPACE}" + suffix
+        if parentheses:
+            r = "(" + r + ")"
         return r
 
     @api.model
@@ -328,6 +351,8 @@ class MisReportKpiStyle(models.Model):
                 num_format = f'"{props.prefix} "{num_format}'
             if props.suffix:
                 num_format = f'{num_format}" {props.suffix}"'
+            if self._negative_numbers_in_parentheses():
+                num_format = f"{num_format};({num_format});{num_format}"
             xlsx_attributes.append(("num_format", num_format))
         elif var_type == TYPE_PCT:
             num_format = "0"
@@ -335,6 +360,8 @@ class MisReportKpiStyle(models.Model):
                 num_format += "."
                 num_format += "0" * props.dp
             num_format += "%"
+            if self._negative_numbers_in_parentheses():
+                num_format = f"{num_format};({num_format});{num_format}"
             xlsx_attributes.append(("num_format", num_format))
         if props.indent_level is not None and not no_indent:
             xlsx_attributes.append(("indent", props.indent_level))

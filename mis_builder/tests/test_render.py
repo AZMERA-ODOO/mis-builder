@@ -62,6 +62,98 @@ class TestRendering(common.TransactionCase):
         # non breaking hyphen
         self.assertEqual("\u20111", self._render(-1))
 
+    def test_accounting_negative_format_is_opt_in(self):
+        config = self.env["ir.config_parameter"].sudo()
+        self.assertEqual("\u20112,832,798", self._render(-2832798))
+        config.set_param("mis_builder.negative_number_format", "parentheses")
+        self.assertEqual("(2,832,798)", self._render(-2832798))
+        self.assertEqual("2,832,798", self._render(2832798))
+        self.assertEqual("0", self._render(-0.01))
+        self.assertEqual("", self._render(None))
+        self.assertEqual("", self._render(AccountingNone))
+        config.set_param("mis_builder.negative_number_format", "minus")
+        self.assertEqual("\u20112,832,798", self._render(-2832798))
+
+    def test_accounting_formats_units_precision_and_comparisons(self):
+        self.env["ir.config_parameter"].sudo().set_param(
+            "mis_builder.negative_number_format", "parentheses"
+        )
+        self.style.write(
+            {"dp_inherit": False, "dp": 2, "prefix_inherit": False, "prefix": "$"}
+        )
+        self.assertEqual("($\xa01,234.57)", self._render(-1234.567))
+        self.style.write({"prefix": False, "suffix_inherit": False, "suffix": "USD"})
+        self.assertEqual("(1,234.57\xa0USD)", self._render(-1234.567))
+        self.style.write({"suffix": False, "dp": 0})
+        self.assertEqual((-25, "(25)"), self._compare_and_render(25, 50, TYPE_NUM, CMP_DIFF))
+        self.assertEqual((25, "+25"), self._compare_and_render(75, 50, TYPE_NUM, CMP_DIFF))
+        self.assertEqual("(25\xa0%)", self._render(-0.25, TYPE_PCT))
+        self.style.write({"divider_inherit": False, "divider": "1e3", "dp": 1})
+        self.assertEqual("(1.2)", self._render(-1234))
+
+    def test_accounting_xlsx_keeps_numeric_values(self):
+        import io
+        import xml.etree.ElementTree as ET
+        import zipfile
+
+        import xlsxwriter
+
+        self.env["ir.config_parameter"].sudo().set_param(
+            "mis_builder.negative_number_format", "parentheses"
+        )
+        props = self.style_obj.merge([self.style])
+        self.assertEqual(
+            "#,##0;(#,##0);#,##0",
+            self.style_obj.to_xlsx_style(TYPE_NUM, props)["num_format"],
+        )
+        self.assertEqual(
+            "0%;(0%);0%",
+            self.style_obj.to_xlsx_style(TYPE_PCT, props)["num_format"],
+        )
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output, {"in_memory": True})
+        worksheet = workbook.add_worksheet()
+        worksheet.write_number(
+            0, 0, -2832798,
+            workbook.add_format(self.style_obj.to_xlsx_style(TYPE_NUM, props)),
+        )
+        workbook.close()
+        with zipfile.ZipFile(output) as archive:
+            sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+            self.assertEqual("-2832798", sheet.find(".//s:v", ns).text)
+
+    def test_accounting_matrix_preserves_negative_amount(self):
+        self.env["ir.config_parameter"].sudo().set_param(
+            "mis_builder.negative_number_format", "parentheses"
+        )
+        report = self.env["mis.report"].create({"name": "Accounting format test"})
+        self.kpi_obj.create({
+            "report_id": report.id, "name": "net_loss", "description": "Net Income/(Loss)",
+            "expression": "-2832798.0", "type": TYPE_NUM,
+        })
+        instance = self.env["mis.report.instance"].create({
+            "name": "Accounting format test", "report_id": report.id,
+            "company_id": self.env.company.id,
+            "currency_id": self.env.company.currency_id.id,
+        })
+        self.env["mis.report.instance.period"].create({
+            "name": "Actual", "report_instance_id": instance.id, "source": "actuals",
+            "mode": "fix", "manual_date_from": "2026-10-01", "manual_date_to": "2026-10-31",
+        })
+        cell = instance.compute()["body"][0]["cells"][0]
+        self.assertEqual(-2832798.0, cell["val"])
+        self.assertEqual("(2,832,798)", cell["val_r"])
+
+    def test_invalid_negative_format_is_actionable(self):
+        from odoo.exceptions import UserError
+
+        self.env["ir.config_parameter"].sudo().set_param(
+            "mis_builder.negative_number_format", "unsupported"
+        )
+        with self.assertRaisesRegex(UserError, "negative_number_format"):
+            self._render(-1)
+
     def test_render_zero(self):
         self.assertEqual("0", self._render(0))
         self.assertEqual("", self._render(None))

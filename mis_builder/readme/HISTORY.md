@@ -1,3 +1,8 @@
+## 19.0.1.0.5
+
+- Add opt-in accounting notation for negative MIS numbers, including the web
+  matrix, PDF and numeric Excel export; preserve minus-sign formatting by default.
+
 ## 18.0.1.7.2 (2025-10-29)
 
 ### Bugfixes

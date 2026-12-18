@@ -1,5 +1,15 @@
 # Lessons learned
 
+## 2026-12-18 — Accounting notation belongs in the native formatter
+
+MIS matrix/PDF labels come from `mis.report.style.render_num`, while Excel keeps
+raw numeric values and uses `to_xlsx_style`. Changing KPI expressions to `abs()`
+would corrupt presentation inputs, totals and variances. Change rendered labels
+and the Excel negative format section together, retaining raw negative values.
+Keep the convention opt-in per database so other deployments preserve their
+existing output. Test rounded zero, prefixes/suffixes, comparisons and raw XLSX
+cell values as well as a negative label.
+
 ## 2026-11-30 — MIS tests must contain accounting data
 
 `mis_builder/tests/test_mis_report_instance.py` used an obsolete `analytic_domain`

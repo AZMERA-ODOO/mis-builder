@@ -4,7 +4,7 @@
 {
     "name": "Custom Reports",
     'icon': '/mis_builder/static/description/icon.png',
-    "version": '19.0.1.0.4',
+    "version": '19.0.1.0.5',
     "category": "Reporting",
     "summary": """
         Build custom management reports and dashboards
